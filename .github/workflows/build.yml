@@ -1,0 +1,100 @@
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      apps: ${{ steps.filter.outputs.changes }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            python: apps/python/**
+            rust: apps/rust/**
+            java: apps/java/**
+
+  test-build:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.apps != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(needs.changes.outputs.apps) }}
+    container:
+      image: docker.io/moby/buildkit:v0.35.1-rootless
+      env:
+        BUILDKITD_FLAGS: --oci-worker-no-process-sandbox
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: "[main] build image to tar"
+        env:
+          DHI_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          DHI_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          mkdir -p ~/.docker
+          DHI_AUTH=$(printf "%s:%s" "$DHI_USER" "$DHI_TOKEN" | base64 | tr -d '\n')
+          printf '{"auths":{"dhi.io":{"auth":"%s"}}}' "$DHI_AUTH" > ~/.docker/config.json
+
+          buildctl-daemonless.sh build \
+            --frontend dockerfile.v0 \
+            --local context=apps/${{ matrix.app }} \
+            --local dockerfile=apps/${{ matrix.app }} \
+            --progress=plain \
+            --output type=docker,name=${{ matrix.app }}-app:scan,dest=${{ matrix.app }}.tar
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.app }}
+          path: ${{ matrix.app }}.tar
+          retention-days: 1
+
+  build:
+    needs: changes
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.apps != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(needs.changes.outputs.apps) }}
+    container:
+      image: docker.io/moby/buildkit:v0.35.1-rootless
+      env:
+        BUILDKITD_FLAGS: --oci-worker-no-process-sandbox
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: "[main] build and push to GHCR"
+        env:
+          IMAGE_NAME: ghcr.io/${{ github.repository }}/${{ matrix.app }}:${{ github.sha }}
+          DHI_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          DHI_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p ~/.docker
+          DHI_AUTH=$(printf "%s:%s" "$DHI_USER" "$DHI_TOKEN" | base64 | tr -d '\n')
+          GHCR_AUTH=$(printf "%s:%s" "$GHCR_USER" "$GHCR_TOKEN" | base64 | tr -d '\n')
+          printf '{"auths":{"dhi.io":{"auth":"%s"},"ghcr.io":{"auth":"%s"}}}' "$DHI_AUTH" "$GHCR_AUTH" > ~/.docker/config.json
+
+          buildctl-daemonless.sh build \
+            --frontend dockerfile.v0 \
+            --local context=apps/${{ matrix.app }} \
+            --local dockerfile=apps/${{ matrix.app }} \
+            --progress=plain \
+            --output type=image,name=$IMAGE_NAME,push=true
