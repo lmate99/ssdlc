@@ -14,10 +14,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    uses: ./.github/workflows/build.yaml
+  changes:
+    uses: ./.github/workflows/changes.yaml
     permissions:
       contents: read
       pull-requests: read
+
+  build:
+    needs: changes
+    if: needs.changes.outputs.apps != '[]'
+    uses: ./.github/workflows/build.yaml
+    with:
+      apps: ${{ needs.changes.outputs.apps }}
+    permissions:
+      contents: read
       packages: write
     secrets: inherit

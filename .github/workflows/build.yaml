@@ -1,37 +1,24 @@
 on:
   workflow_call:
+    inputs:
+      apps:
+        description: JSON array of apps to build (output of changes.yaml)
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 jobs:
-  changes:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      apps: ${{ steps.filter.outputs.changes }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@v3
-        id: filter
-        with:
-          filters: |
-            python: apps/python/**
-            rust: apps/rust/**
-            java: apps/java/**
-
   test-build:
-    needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.apps != '[]'
+    if: github.event_name == 'pull_request' && inputs.apps != '[]'
     runs-on: ubuntu-latest
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        app: ${{ fromJSON(needs.changes.outputs.apps) }}
+        app: ${{ fromJSON(inputs.apps) }}
     container:
       image: docker.io/moby/buildkit:v0.35.1-rootless
       env:
@@ -62,8 +49,7 @@ jobs:
           retention-days: 1
 
   build:
-    needs: changes
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.apps != '[]'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.apps != '[]'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -71,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: ${{ fromJSON(needs.changes.outputs.apps) }}
+        app: ${{ fromJSON(inputs.apps) }}
     container:
       image: docker.io/moby/buildkit:v0.35.1-rootless
       env:
